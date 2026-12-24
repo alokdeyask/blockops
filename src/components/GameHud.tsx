@@ -1062,7 +1062,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-sm font-medium text-slate-400">/ {hud.reserveAmmo}</span>
                   </div>
                 )}
+                <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-bold">
+                  <span
+                    className={`rounded px-1.5 py-0.5 ${
+                      hud.holdingGrenade
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'border border-white/15 bg-white/5 text-slate-300'
+                    }`}
+                  >
+                    [{formatKeyCode(settings.keybinds.grenade || 'KeyG')}] GRENADE x{hud.grenades ?? 2}
+                  </span>
+                </div>
               </div>
+
+              {hud.nearbyGrenadeAngle !== null && hud.nearbyGrenadeAngle !== undefined && (
+                <div className="pointer-events-none fixed top-24 left-1/2 z-40 -translate-x-1/2 animate-pulse rounded-lg border border-rose-500/70 bg-rose-950/85 px-3 py-1 text-xs font-bold tracking-wider text-rose-200 shadow-lg">
+                  ⚠ ENEMY GRENADE NEARBY
+                </div>
+              )}
 
               {settings.showKeyHints && room.status === 'playing' && (
                 <div className="hud-desktop-only pointer-events-none absolute bottom-3 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#0b0f17]/75 px-3 py-1 text-[11px] font-medium text-slate-300 xl:block">

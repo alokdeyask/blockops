@@ -17,6 +17,7 @@ export interface KeybindsConfig {
   toggleMouseLock: string;
   revive: string;
   scoreboard: string;
+  grenade: string;
 }
 
 export interface GameSettings {
@@ -72,6 +73,7 @@ export const DEFAULT_KEYBINDS: KeybindsConfig = {
   toggleMouseLock: 'KeyL',
   revive: 'KeyF',
   scoreboard: 'Tab',
+  grenade: 'KeyG',
 };
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -115,6 +117,7 @@ export const KEYBIND_META: Array<{
   { action: 'toggleMouseLock', label: 'Lock / Unlock Mouse', hint: 'Switch FPS mouse & cursor' },
   { action: 'revive', label: 'Revive Teammate', hint: 'Hold near downed teammate in Co-op' },
   { action: 'scoreboard', label: 'Scoreboard', hint: 'Hold to view match stats' },
+  { action: 'grenade', label: 'Equip Grenade', hint: 'Press G to aim & throw grenade' },
 ];
 
 export function formatKeyCode(code: string): string {

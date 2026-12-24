@@ -47,6 +47,7 @@ interface RoomLobbyProps {
   onSetWeapon: (weaponId: WeaponId) => void;
   selectedSidearm: WeaponId;
   onSetSidearm: (weaponId: WeaponId) => void;
+  onToggleReady?: (ready: boolean) => void;
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
   onVoteMap: (mapId: MapId) => void;
   onRerollVotes: () => void;
@@ -64,6 +65,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   onSetWeapon,
   selectedSidearm,
   onSetSidearm,
+  onToggleReady,
   onUpdateSettings,
   onVoteMap,
   onRerollVotes,
@@ -261,10 +263,25 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                       )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-3 text-xs">
-                      <span className="font-mono-num font-medium text-slate-400">
-                        {WEAPONS[p.weaponId].shortName}
-                      </span>
+                    <div className="flex shrink-0 items-center gap-2 text-xs">
+                      {(() => {
+                        const lo = room.loadouts?.[p.id];
+                        const pGun = lo?.primaryGun ?? p.weaponId;
+                        const sGun = lo?.secondaryGun ?? p.secondaryGun ?? 'pistol';
+                        const isReady = Boolean(lo?.ready);
+                        return (
+                          <>
+                            <span className="rounded border border-white/10 bg-[#111827] px-1.5 py-0.5 font-mono-num text-[10px] font-medium text-slate-300">
+                              {WEAPONS[pGun]?.shortName ?? 'M4A1'} + {WEAPONS[sGun]?.shortName ?? 'G18'}
+                            </span>
+                            {isReady && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                READY
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                       <span
                         className={`font-semibold ${
                           isCoop
@@ -484,9 +501,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <section className="rounded-xl border border-white/15 bg-[#0f1623]/94 p-4">
               <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
                 <h3 className="font-display text-sm font-bold text-white">YOUR WEAPON</h3>
-                <span className="text-[11px] text-slate-400">
-                  {filteredPrimaries.length}/{PRIMARY_WEAPONS.length} · + Sidearm
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-400">
+                    {filteredPrimaries.length}/{PRIMARY_WEAPONS.length} · + Sidearm
+                  </span>
+                  {onToggleReady && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleReady(!Boolean(room.loadouts?.[youId]?.ready))}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                        room.loadouts?.[youId]?.ready
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                      }`}
+                    >
+                      {room.loadouts?.[youId]?.ready ? 'READY ✓' : 'LOCK IN'}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="mb-2 flex flex-wrap gap-1">
                 {WEAPON_FILTERS.map((f) => (

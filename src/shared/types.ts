@@ -57,7 +57,40 @@ export type BossType =
   | 'ender_dragon';
 export type SurvivalDifficulty = 'easy' | 'normal' | 'hard';
 export type SurvivalPhase = 'wave' | 'boss' | 'intermission';
-export type SupplyDropType = 'health' | 'shield' | 'ammo' | 'weapon';
+export type SupplyDropType = 'health' | 'shield' | 'ammo' | 'weapon' | 'grenade';
+export type AnimalType = 'pig' | 'cow' | 'sheep' | 'chicken';
+
+export interface AnimalSnapshot {
+  id: string;
+  type: AnimalType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface GrenadeSnapshot {
+  id: string;
+  ownerId: string;
+  ownerTeam: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  landed: boolean;
+  fuseRemainingMs: number;
+}
+
+export interface PlayerLoadout {
+  primaryGun: WeaponId;
+  secondaryGun: WeaponId;
+  grenadeCount: number;
+  ready: boolean;
+}
 export type EnemyArchetype = 'flanker' | 'shooter' | 'bruiser';
 export type BossPhase = 1 | 2 | 3;
 export type CoopHazardType =
@@ -1279,6 +1312,8 @@ export interface PlayerState {
   crouching: boolean;
   sprinting: boolean;
   weaponId: WeaponId;
+  secondaryGun?: WeaponId;
+  grenades?: number;
   kills: number;
   deaths: number;
   headshots: number;
@@ -1303,6 +1338,8 @@ export interface RoomSettings {
   roundTimeSec: number;
   lowGravity: boolean;
   headshotOnly: boolean;
+  chickenDecoy?: boolean;
+  supplyBeacons?: boolean;
 }
 
 export interface RoomSummary {
@@ -1413,6 +1450,9 @@ export interface RoomState {
   voteCandidates: MapId[];
   mapVotes: Record<string, MapId>;
   supplies: SupplyDropItem[];
+  animals?: AnimalSnapshot[];
+  grenades?: GrenadeSnapshot[];
+  loadouts?: Record<string, PlayerLoadout>;
   hardpoint?: HardpointZone;
   safeZone?: SafeZoneState;
   winnerText: string | null;
@@ -1570,6 +1610,12 @@ export type ClientMessage =
   | { type: 'room:reroll_votes' }
   | { type: 'room:set_team'; team: TeamId }
   | { type: 'room:set_weapon'; weaponId: WeaponId }
+  | {
+      type: 'room:set_loadout';
+      primaryGun?: WeaponId;
+      secondaryGun?: WeaponId;
+      ready?: boolean;
+    }
   | { type: 'room:set_profile'; playerName?: string; avatarUrl?: string | null }
   | { type: 'room:start' }
   | { type: 'room:rematch' }
@@ -1592,6 +1638,13 @@ export type ClientMessage =
       origin: Vec3;
       directions: Vec3[];
       weaponId: WeaponId;
+      roundId?: number;
+      matchId?: string;
+    }
+  | {
+      type: 'player:throw_grenade';
+      origin: Vec3;
+      velocity: Vec3;
       roundId?: number;
       matchId?: string;
     }
@@ -1630,4 +1683,13 @@ export type ServerMessage =
     }
   | { type: 'combat:kill'; entry: KillFeedEntry }
   | { type: 'supply:claimed'; claim: SupplyClaimEvent }
+  | {
+      type: 'grenade:explode';
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      radius: number;
+      ownerId: string;
+    }
   | { type: 'chat:message'; id: string; sender: string; team: TeamId; text: string; timestamp: number };

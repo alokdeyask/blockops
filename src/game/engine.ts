@@ -12,6 +12,7 @@ import {
 } from '../shared/settings';
 import {
   ALL_MAPS,
+  AnimalSnapshot,
   BOSS_META,
   BOSS_ROTATION,
   BossType,
@@ -20,6 +21,7 @@ import {
   DIFFICULTY_CONFIGS,
   EnemyArchetype,
   GameMode,
+  GrenadeSnapshot,
   KillFeedEntry,
   MAX_HP,
   MAX_SHIELD,
@@ -64,7 +66,7 @@ import {
   raycastVoxelMap,
 } from '../shared/voxelMap';
 import { soundEngine } from './audio';
-import { VoxelCharacterRig, createVoxelCharacter } from './characterModel';
+import { VoxelAnimalRig, VoxelCharacterRig, createVoxelAnimal, createVoxelCharacter } from './characterModel';
 import { BuiltMap, buildVoxelArena } from './mapBuilder';
 import {
   MinecraftMobRig,
@@ -94,6 +96,9 @@ export interface LocalHudSnapshot {
   fps: number;
   frameTimeMs: number;
   dashCooldownRatio: number;
+  grenades: number;
+  holdingGrenade: boolean;
+  nearbyGrenadeAngle: number | null;
 }
 
 export interface EngineCallbacks {
@@ -114,6 +119,12 @@ export interface EngineCallbacks {
     origin: Vec3,
     directions: Vec3[],
     weaponId: WeaponId,
+    roundId?: number,
+    matchId?: string
+  ) => void;
+  onSendThrowGrenade?: (
+    origin: Vec3,
+    velocity: Vec3,
     roundId?: number,
     matchId?: string
   ) => void;
@@ -468,6 +479,39 @@ export class VoxelFpsEngine {
     depthWrite: false,
   });
   private aimCandidates: AimCandidate[] = [];
+  private mpAnimalActors = new Map<
+    string,
+    {
+      rig: VoxelAnimalRig;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
+      targetYaw: number;
+      lastHp: number;
+      hitFlash: number;
+    }
+  >();
+  private holdingGrenade = false;
+  private localGrenades = 2;
+  private lastGrenadeThrowAt = 0;
+  private nearbyGrenadeAngle: number | null = null;
+  private grenadeArcLine: THREE.Line | null = null;
+  private grenadeLandingRing: THREE.Mesh | null = null;
+  private mpGrenadeVisuals = new Map<
+    string,
+    { mesh: THREE.Mesh; ring: THREE.Mesh; mat: THREE.MeshStandardMaterial }
+  >();
+  private localSpGrenades: Array<{
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    landed: boolean;
+    landedAt: number;
+  }> = [];
   private tracerGeo = new THREE.BoxGeometry(0.035, 0.035, 1);
   private tracerMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#fde047').multiplyScalar(2.6),
@@ -542,6 +586,7 @@ export class VoxelFpsEngine {
     shield: [],
     ammo: [],
     weapon: [],
+    grenade: [],
   };
   private supplyCrateGeo = new THREE.BoxGeometry(0.72, 0.56, 0.72);
   private supplyBandGeo = new THREE.BoxGeometry(0.76, 0.16, 0.76);
@@ -552,12 +597,14 @@ export class VoxelFpsEngine {
     shield: new THREE.MeshBasicMaterial({ color: new THREE.Color('#38bdf8').multiplyScalar(2.0), toneMapped: false }),
     ammo: new THREE.MeshBasicMaterial({ color: new THREE.Color('#f59e0b').multiplyScalar(2.0), toneMapped: false }),
     weapon: new THREE.MeshBasicMaterial({ color: new THREE.Color('#a855f7').multiplyScalar(2.0), toneMapped: false }),
+    grenade: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ef4444').multiplyScalar(2.0), toneMapped: false }),
   };
   private supplyBeaconMats: Record<SupplyDropType, THREE.MeshBasicMaterial> = {
     health: new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.28, depthWrite: false }),
     shield: new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.28, depthWrite: false }),
     ammo: new THREE.MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.28, depthWrite: false }),
     weapon: new THREE.MeshBasicMaterial({ color: '#a855f7', transparent: true, opacity: 0.3, depthWrite: false }),
+    grenade: new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.3, depthWrite: false }),
   };
   private mpSupplies = new Map<string, SupplyDrop>();
   private hardpointRingGeo = new THREE.RingGeometry(0.86, 1.0, 40);
@@ -1150,6 +1197,10 @@ export class VoxelFpsEngine {
   }
 
   public switchWeaponSlot(slot: 'primary' | 'pistol'): void {
+    if (this.holdingGrenade) {
+      this.holdingGrenade = false;
+      this.viewModel.root.visible = true;
+    }
     if (slot === 'primary' && this.activeSlot !== 'primary') {
       this.activeSlot = 'primary';
       this.reloading = false;
@@ -1290,9 +1341,35 @@ export class VoxelFpsEngine {
     this.ammoState.primary = { mag: pSpec.magSize, reserve: pSpec.reserveAmmo };
     this.ammoState.pistol = { mag: sSpec.magSize, reserve: sSpec.reserveAmmo };
     this.activeSlot = 'primary';
+    this.holdingGrenade = false;
+    this.localGrenades = 2;
     this.reloading = false;
     this.burstRemaining = 0;
     this.viewModel.setWeapon(this.primaryWeapon);
+  }
+
+  public toggleGrenade(): void {
+    if (!this.inMatch || this.roomStatus !== 'playing' || !this.isAlive || this.isDowned) return;
+    if (this.holdingGrenade) {
+      this.holdingGrenade = false;
+      this.viewModel.root.visible = true;
+      return;
+    }
+    if (this.localGrenades <= 0) return;
+    this.holdingGrenade = true;
+    this.reloading = false;
+    this.burstRemaining = 0;
+  }
+
+  public handleGrenadeExplosion(x: number, y: number, z: number, radius: number): void {
+    this.createImpactSparks({ x, y: y + 0.25, z }, false);
+    this.createImpactSparks({ x: x + 0.3, y: y + 0.4, z: z - 0.3 }, false);
+    this.spawnSmokePuff(x, y + 0.3, z, 2.4);
+    soundEngine.playExplosion();
+    const dist = Math.hypot(this.pos.x - x, this.pos.y - y, this.pos.z - z);
+    if (dist < radius * 1.8) {
+      this.recoilOffsetPitch += (1 - dist / (radius * 1.8)) * 0.08;
+    }
   }
 
   private survivalSelectedMap: MapId | 'random' = 'random';
@@ -3166,6 +3243,23 @@ export class VoxelFpsEngine {
       this.releaseSupplyDrop(drop);
     }
     this.mpSupplies.clear();
+    for (const ani of this.mpAnimalActors.values()) {
+      this.scene.remove(ani.rig.root);
+      ani.rig.dispose();
+    }
+    this.mpAnimalActors.clear();
+    for (const grd of this.mpGrenadeVisuals.values()) {
+      this.scene.remove(grd.mesh, grd.ring);
+      grd.mesh.geometry.dispose();
+      grd.ring.geometry.dispose();
+      grd.mat.dispose();
+      (grd.ring.material as THREE.Material).dispose();
+    }
+    this.mpGrenadeVisuals.clear();
+    this.localSpGrenades = [];
+    this.holdingGrenade = false;
+    if (this.grenadeArcLine) this.grenadeArcLine.visible = false;
+    if (this.grenadeLandingRing) this.grenadeLandingRing.visible = false;
     if (this.hardpointRingMesh) this.hardpointRingMesh.visible = false;
     if (this.hardpointBeaconMesh) this.hardpointBeaconMesh.visible = false;
     if (this.safeZoneMesh) this.safeZoneMesh.visible = false;
@@ -3206,6 +3300,97 @@ export class VoxelFpsEngine {
       if (!seen.has(id)) {
         this.releaseSupplyDrop(drop);
         this.mpSupplies.delete(id);
+      }
+    }
+
+    // 1b. Sync roaming Minecraft animals
+    const seenAnimals = new Set<string>();
+    for (const a of room.animals || []) {
+      seenAnimals.add(a.id);
+      let ani = this.mpAnimalActors.get(a.id);
+      if (!ani) {
+        const rig = createVoxelAnimal(a.type);
+        rig.root.position.set(a.x, a.y, a.z);
+        rig.root.rotation.y = a.yaw;
+        this.scene.add(rig.root);
+        ani = {
+          rig,
+          targetX: a.x,
+          targetY: a.y,
+          targetZ: a.z,
+          targetYaw: a.yaw,
+          lastHp: a.hp,
+          hitFlash: 0,
+        };
+        this.mpAnimalActors.set(a.id, ani);
+      }
+      if (a.hp < ani.lastHp) ani.hitFlash = 0.14;
+      ani.lastHp = a.hp;
+      ani.targetX = a.x;
+      ani.targetY = a.y;
+      ani.targetZ = a.z;
+      ani.targetYaw = a.yaw;
+    }
+    for (const [id, ani] of this.mpAnimalActors.entries()) {
+      if (!seenAnimals.has(id)) {
+        this.scene.remove(ani.rig.root);
+        ani.rig.dispose();
+        this.mpAnimalActors.delete(id);
+      }
+    }
+
+    // 1c. Sync active grenades & enemy grenade proximity warning
+    const seenGrenades = new Set<string>();
+    let closestEnemyGrenadeAngle: number | null = null;
+    let closestEnemyGrenadeDist = 10;
+    for (const g of room.grenades || []) {
+      seenGrenades.add(g.id);
+      let vis = this.mpGrenadeVisuals.get(g.id);
+      if (!vis) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: '#1e293b',
+          emissive: '#ef4444',
+          emissiveIntensity: 0.4,
+          roughness: 0.4,
+        });
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.2), mat);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: '#ef4444',
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.45, 24), ringMat);
+        ring.rotation.x = -Math.PI / 2;
+        this.scene.add(mesh, ring);
+        vis = { mesh, ring, mat };
+        this.mpGrenadeVisuals.set(g.id, vis);
+      }
+      vis.mesh.position.set(g.x, g.y, g.z);
+      vis.ring.position.set(g.x, g.y + 0.04, g.z);
+      vis.ring.visible = g.landed;
+      if (g.landed) {
+        const ratio = Math.max(0.15, g.fuseRemainingMs / 2000);
+        vis.ring.scale.set(ratio * 2.2, ratio * 2.2, 1);
+        vis.mat.emissiveIntensity = Math.sin(performance.now() * 0.03) > 0 ? 1.5 : 0.2;
+      }
+      const dist = Math.hypot(g.x - this.pos.x, g.z - this.pos.z);
+      if (g.ownerId !== this.youId && dist < closestEnemyGrenadeDist) {
+        closestEnemyGrenadeDist = dist;
+        const worldAngle = Math.atan2(-(g.x - this.pos.x), -(g.z - this.pos.z));
+        closestEnemyGrenadeAngle = worldAngle - this.yaw;
+      }
+    }
+    this.nearbyGrenadeAngle = closestEnemyGrenadeAngle;
+    for (const [id, vis] of this.mpGrenadeVisuals.entries()) {
+      if (!seenGrenades.has(id)) {
+        this.scene.remove(vis.mesh, vis.ring);
+        vis.mesh.geometry.dispose();
+        vis.ring.geometry.dispose();
+        vis.mat.dispose();
+        (vis.ring.material as THREE.Material).dispose();
+        this.mpGrenadeVisuals.delete(id);
       }
     }
 
@@ -3312,6 +3497,12 @@ export class VoxelFpsEngine {
     const me = room.players.find((p) => p.id === youId);
     this.myTeam = me ? me.team : 'none';
     if (me) {
+      if (typeof me.grenades === 'number') {
+        this.localGrenades = me.grenades;
+      }
+      if (me.secondaryGun && SIDEARM_WEAPONS.includes(me.secondaryGun) && me.secondaryGun !== this.sidearmWeapon) {
+        this.setSidearmWeapon(me.secondaryGun);
+      }
       if (!SIDEARM_WEAPONS.includes(me.weaponId) && me.weaponId !== this.primaryWeapon) {
         this.setPrimaryWeapon(me.weaponId);
       }
@@ -3892,6 +4083,47 @@ export class VoxelFpsEngine {
     if (!isBurstFollowup && !this.pointerLocked && !this.virtualFiring && !isAutoFire) return;
 
     const now = performance.now();
+    if (this.holdingGrenade) {
+      if (now - this.lastGrenadeThrowAt < 800 || this.localGrenades <= 0) return;
+      this.lastGrenadeThrowAt = now;
+      this.localGrenades -= 1;
+      this.holdingGrenade = false;
+      this.viewModel.root.visible = true;
+
+      const throwDir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation).normalize();
+      const throwSpeed = 19;
+      const origin: Vec3 = {
+        x: this.camera.position.x,
+        y: this.camera.position.y - 0.1,
+        z: this.camera.position.z,
+      };
+      const velocity: Vec3 = {
+        x: throwDir.x * throwSpeed,
+        y: throwDir.y * throwSpeed + 3.2,
+        z: throwDir.z * throwSpeed,
+      };
+      if (this.survivalActive) {
+        this.localSpGrenades.push({
+          id: `spg_${Math.random().toString(36).slice(2, 8)}`,
+          x: origin.x,
+          y: origin.y,
+          z: origin.z,
+          vx: velocity.x,
+          vy: velocity.y,
+          vz: velocity.z,
+          landed: false,
+          landedAt: 0,
+        });
+      } else {
+        this.callbacks.onSendThrowGrenade?.(
+          origin,
+          velocity,
+          this.roomRoundNumber,
+          this.roomMatchId
+        );
+      }
+      return;
+    }
     const wId = isBurstFollowup ? this.burstWeapon : this.getCurrentWeaponId();
     const spec = WEAPONS[wId];
     if (!isBurstFollowup && now - this.lastShotAt < spec.fireRateMs) return;
@@ -4154,6 +4386,8 @@ export class VoxelFpsEngine {
       this.switchWeaponSlot('primary');
     } else if (e.code === kb.pistolWeapon) {
       this.switchWeaponSlot('pistol');
+    } else if (e.code === (kb.grenade || 'KeyG')) {
+      this.toggleGrenade();
     } else if (e.code === kb.crouch) {
       this.crouching = !this.crouching;
     }
@@ -4482,6 +4716,9 @@ export class VoxelFpsEngine {
         fps: this.currentFps,
         frameTimeMs: this.frameTimeMs,
         dashCooldownRatio: Math.min(1, Math.max(0, this.dashCooldown / DASH_COOLDOWN_SEC)),
+        grenades: this.localGrenades,
+        holdingGrenade: this.holdingGrenade,
+        nearbyGrenadeAngle: this.nearbyGrenadeAngle,
       });
     }
   }
@@ -4489,6 +4726,164 @@ export class VoxelFpsEngine {
   private stepVisuals(dt: number): void {
     this.elapsedAtmosphere += dt;
     this.builtMap?.updateAtmosphere?.(this.elapsedAtmosphere);
+
+    // Animate roaming Minecraft animals
+    for (const ani of this.mpAnimalActors.values()) {
+      const prevX = ani.rig.root.position.x;
+      const prevZ = ani.rig.root.position.z;
+      const alpha = Math.min(1, dt * 12);
+      ani.rig.root.position.x = THREE.MathUtils.lerp(prevX, ani.targetX, alpha);
+      ani.rig.root.position.y = THREE.MathUtils.lerp(ani.rig.root.position.y, ani.targetY, alpha);
+      ani.rig.root.position.z = THREE.MathUtils.lerp(prevZ, ani.targetZ, alpha);
+      ani.rig.root.rotation.y = ani.targetYaw;
+      const spd = Math.hypot(ani.rig.root.position.x - prevX, ani.rig.root.position.z - prevZ) / Math.max(dt, 0.001);
+      if (ani.hitFlash > 0) ani.hitFlash = Math.max(0, ani.hitFlash - dt);
+      ani.rig.update(dt, spd, ani.hitFlash > 0);
+    }
+
+    // PUBG-style ballistic grenade trajectory arc + ground landing ring
+    if (this.holdingGrenade && this.inMatch && this.roomStatus === 'playing' && this.isAlive && !this.isDowned && this.mapData) {
+      this.viewModel.root.visible = false;
+      if (!this.grenadeArcLine) {
+        const arcGeo = new THREE.BufferGeometry();
+        const arcMat = new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.85 });
+        this.grenadeArcLine = new THREE.Line(arcGeo, arcMat);
+        this.scene.add(this.grenadeArcLine);
+      }
+      if (!this.grenadeLandingRing) {
+        const ringGeo = new THREE.RingGeometry(0.35, 0.55, 28);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: '#f59e0b',
+          transparent: true,
+          opacity: 0.8,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        this.grenadeLandingRing = new THREE.Mesh(ringGeo, ringMat);
+        this.grenadeLandingRing.rotation.x = -Math.PI / 2;
+        this.scene.add(this.grenadeLandingRing);
+      }
+
+      const throwDir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation).normalize();
+      const throwSpeed = 19;
+      let gx = this.camera.position.x;
+      let gy = this.camera.position.y - 0.1;
+      let gz = this.camera.position.z;
+      let vx = throwDir.x * throwSpeed;
+      let vy = throwDir.y * throwSpeed + 3.2;
+      let vz = throwDir.z * throwSpeed;
+      const gravity = this.roomLowGravity ? 9 : 18;
+      const pts: THREE.Vector3[] = [new THREE.Vector3(gx, gy, gz)];
+      let landPt: THREE.Vector3 | null = null;
+      const stepDt = 0.04;
+
+      for (let s = 0; s < 45; s++) {
+        vy -= gravity * stepDt;
+        const nx = gx + vx * stepDt;
+        const ny = gy + vy * stepDt;
+        const nz = gz + vz * stepDt;
+        if (ny <= 0.05 || collidesWithMap(this.mapData.grid, nx, ny, nz, 0.12, 0.16)) {
+          landPt = new THREE.Vector3(gx, Math.max(0.06, gy), gz);
+          pts.push(landPt);
+          break;
+        }
+        gx = nx;
+        gy = ny;
+        gz = nz;
+        pts.push(new THREE.Vector3(gx, gy, gz));
+      }
+      this.grenadeArcLine.geometry.setFromPoints(pts);
+      this.grenadeArcLine.visible = true;
+      if (landPt) {
+        this.grenadeLandingRing.position.set(landPt.x, landPt.y + 0.04, landPt.z);
+        this.grenadeLandingRing.visible = true;
+      } else {
+        this.grenadeLandingRing.visible = false;
+      }
+    } else {
+      if (this.grenadeArcLine) this.grenadeArcLine.visible = false;
+      if (this.grenadeLandingRing) this.grenadeLandingRing.visible = false;
+      if (this.inMatch && this.isAlive && !this.isDowned) {
+        this.viewModel.root.visible = true;
+      }
+    }
+
+    // Step Single-Player local grenades (2s post-landing fuse)
+    if (this.localSpGrenades.length > 0 && this.mapData) {
+      const nowMs = performance.now();
+      const gravity = this.roomLowGravity ? 9 : 18;
+      for (let i = this.localSpGrenades.length - 1; i >= 0; i--) {
+        const g = this.localSpGrenades[i];
+        g.vy -= gravity * dt;
+        const nx = g.x + g.vx * dt;
+        const ny = g.y + g.vy * dt;
+        const nz = g.z + g.vz * dt;
+        if (!collidesWithMap(this.mapData.grid, nx, g.y, g.z, 0.16, 0.2)) g.x = nx;
+        else g.vx *= -0.35;
+        if (!collidesWithMap(this.mapData.grid, g.x, g.y, nz, 0.16, 0.2)) g.z = nz;
+        else g.vz *= -0.35;
+        if (ny > 0.12 && !collidesWithMap(this.mapData.grid, g.x, ny, g.z, 0.16, 0.2)) {
+          g.y = ny;
+        } else {
+          if (g.vy < 0) {
+            if (!g.landed) {
+              g.landed = true;
+              g.landedAt = nowMs;
+            }
+            g.vy = Math.abs(g.vy) > 1.8 ? -g.vy * 0.32 : 0;
+            g.vx *= 0.72;
+            g.vz *= 0.72;
+          } else {
+            g.vy = 0;
+          }
+          if (g.y < 0.12) g.y = 0.12;
+        }
+
+        let vis = this.mpGrenadeVisuals.get(g.id);
+        if (!vis) {
+          const mat = new THREE.MeshStandardMaterial({ color: '#1e293b', emissive: '#ef4444', emissiveIntensity: 0.5 });
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.2), mat);
+          const ringMat = new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false });
+          const ring = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.45, 24), ringMat);
+          ring.rotation.x = -Math.PI / 2;
+          this.scene.add(mesh, ring);
+          vis = { mesh, ring, mat };
+          this.mpGrenadeVisuals.set(g.id, vis);
+        }
+        vis.mesh.position.set(g.x, g.y, g.z);
+        vis.ring.position.set(g.x, g.y + 0.04, g.z);
+        vis.ring.visible = g.landed;
+        if (g.landed) {
+          const rem = Math.max(0, 2000 - (nowMs - g.landedAt));
+          const ratio = Math.max(0.15, rem / 2000);
+          vis.ring.scale.set(ratio * 2.2, ratio * 2.2, 1);
+          vis.mat.emissiveIntensity = Math.sin(nowMs * 0.03) > 0 ? 1.5 : 0.2;
+        }
+
+        if (g.landed && nowMs - g.landedAt >= 2000) {
+          this.localSpGrenades.splice(i, 1);
+          this.scene.remove(vis.mesh, vis.ring);
+          vis.mesh.geometry.dispose();
+          vis.ring.geometry.dispose();
+          vis.mat.dispose();
+          (vis.ring.material as THREE.Material).dispose();
+          this.mpGrenadeVisuals.delete(g.id);
+
+          const radius = 6.5;
+          this.handleGrenadeExplosion(g.x, g.y, g.z, radius);
+          for (const enemy of this.survivalEnemies) {
+            if (enemy.hp <= 0) continue;
+            const d = Math.hypot(enemy.x - g.x, enemy.y + 0.9 - g.y, enemy.z - g.z);
+            if (d <= radius) {
+              const dmg = Math.round(135 * (1 - d / radius));
+              enemy.hp = Math.max(0, enemy.hp - dmg);
+              enemy.hitFlashTimer = 0.14;
+              this.callbacks.onSurvivalHit?.(dmg, false, enemy.hp <= 0);
+            }
+          }
+        }
+      }
+    }
 
     for (const actor of this.remoteActors.values()) {
       const prevX = actor.rig.root.position.x;

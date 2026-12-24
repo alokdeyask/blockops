@@ -770,6 +770,17 @@ export const SurvivalHud: React.FC<SurvivalHudProps> = ({
                     <span className="text-xs font-medium text-slate-400">/ {hud.reserveAmmo}</span>
                   </div>
                 )}
+                <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-bold">
+                  <span
+                    className={`rounded px-1.5 py-0.5 ${
+                      hud.holdingGrenade
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'border border-white/15 bg-white/5 text-slate-300'
+                    }`}
+                  >
+                    [{formatKeyCode(settings.keybinds.grenade || 'KeyG')}] GRENADE x{hud.grenades ?? 2}
+                  </span>
+                </div>
               </div>
 
               {/* Desktop Bottom-Center Key Hints */}

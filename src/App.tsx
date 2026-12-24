@@ -87,6 +87,9 @@ const INITIAL_HUD: LocalHudSnapshot = {
   fps: 60,
   frameTimeMs: 16.7,
   dashCooldownRatio: 0,
+  grenades: 2,
+  holdingGrenade: false,
+  nearbyGrenadeAngle: null,
 };
 
 export default function App() {
@@ -283,6 +286,9 @@ export default function App() {
       },
       onSendShoot: (origin, directions, weaponId, roundId, matchId) => {
         sendMsg({ type: 'player:shoot', origin, directions, weaponId, roundId, matchId });
+      },
+      onSendThrowGrenade: (origin, velocity, roundId, matchId) => {
+        sendMsg({ type: 'player:throw_grenade', origin, velocity, roundId, matchId });
       },
       onHudUpdate: (snapshot) => {
         setHud(snapshot);
@@ -583,6 +589,8 @@ export default function App() {
                 ? `YOU GOT ${msg.claim.label}`
                 : `${msg.claim.playerName} took ${msg.claim.label}`,
             });
+          } else if (msg.type === 'grenade:explode') {
+            engineRef.current?.handleGrenadeExplosion(msg.x, msg.y, msg.z, msg.radius);
           } else if (msg.type === 'combat:shot') {
             engineRef.current?.spawnShotVisual(msg.shot);
           } else if (msg.type === 'combat:hit') {
@@ -1164,12 +1172,16 @@ export default function App() {
           onSetTeam={(team: TeamId) => sendMsg({ type: 'room:set_team', team })}
           onSetWeapon={(weaponId: WeaponId) => {
             handleSelectWeapon(weaponId);
-            sendMsg({ type: 'room:set_weapon', weaponId });
+            sendMsg({ type: 'room:set_loadout', primaryGun: weaponId });
           }}
           selectedSidearm={selectedSidearm}
           onSetSidearm={(s: WeaponId) => {
             setSelectedSidearm(s);
             engineRef.current?.setSidearmWeapon(s);
+            sendMsg({ type: 'room:set_loadout', secondaryGun: s });
+          }}
+          onToggleReady={(ready: boolean) => {
+            sendMsg({ type: 'room:set_loadout', ready });
           }}
           onUpdateSettings={(nextSettings) => sendMsg({ type: 'room:update_settings', settings: nextSettings })}
           onVoteMap={(mapId) => sendMsg({ type: 'room:vote_map', mapId })}

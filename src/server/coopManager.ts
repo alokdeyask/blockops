@@ -46,6 +46,7 @@ import {
 export interface ServerPlayer extends PlayerState {
   lastShotAt: number;
   lastMoveAt?: number;
+  lastGrenadeAt?: number;
   ammoInMag?: number;
   reloadingUntil?: number;
   spawnProtectedUntil?: number;

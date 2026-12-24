@@ -775,6 +775,7 @@ var WEAPONS = {
     description: "High-tech Supply Drop pulse rifle with hyper-accurate plasma bolts."
   }
 };
+var SIDEARM_WEAPONS = ["pistol", "deagle", "glock18", "magnum"];
 var SUPPLY_WEAPONS = [
   "plasma",
   "rpg7",
@@ -3967,6 +3968,10 @@ function serializeRoom(room) {
   for (const [pid, mid] of room.mapVotes.entries()) {
     votesObj[pid] = mid;
   }
+  const loadoutsObj = {};
+  for (const [pid, lo] of room.loadouts.entries()) {
+    loadoutsObj[pid] = { ...lo };
+  }
   return {
     code: room.code,
     matchId: room.matchId,
@@ -3999,6 +4004,8 @@ function serializeRoom(room) {
       crouching: p.crouching,
       sprinting: p.sprinting,
       weaponId: p.weaponId,
+      secondaryGun: p.secondaryGun ?? "pistol",
+      grenades: p.grenades ?? 2,
       kills: p.kills,
       deaths: p.deaths,
       headshots: p.headshots,
@@ -4018,6 +4025,30 @@ function serializeRoom(room) {
     voteCandidates: [...room.voteCandidates],
     mapVotes: votesObj,
     supplies: room.supplies.map((s) => ({ ...s })),
+    animals: room.animals.map((a) => ({
+      id: a.id,
+      type: a.type,
+      x: a.x,
+      y: a.y,
+      z: a.z,
+      yaw: a.yaw,
+      hp: a.hp,
+      maxHp: a.maxHp
+    })),
+    grenades: room.grenades.map((g) => ({
+      id: g.id,
+      ownerId: g.ownerId,
+      ownerTeam: g.ownerTeam,
+      x: g.x,
+      y: g.y,
+      z: g.z,
+      vx: g.vx,
+      vy: g.vy,
+      vz: g.vz,
+      landed: g.landed,
+      fuseRemainingMs: g.landed ? Math.max(0, 2e3 - (Date.now() - g.landedAt)) : 2e3
+    })),
+    loadouts: loadoutsObj,
     hardpoint: room.hardpoint ? { ...room.hardpoint } : void 0,
     safeZone: room.safeZone ? { ...room.safeZone } : void 0,
     winnerText: room.winnerText,
@@ -4351,7 +4382,22 @@ function startRound(room) {
   room.overdriveTriggered = false;
   room.supplies = [];
   room.supplyCooldown = 7;
+  room.animals = [];
+  room.animalSpawnCooldown = 4;
+  room.chickenBurstAt = 0;
+  room.grenades = [];
   for (const p of room.players.values()) {
+    const lo = room.loadouts.get(p.id);
+    if (lo && !p.isBot) {
+      p.weaponId = isSelectableWeapon(lo.primaryGun) ? lo.primaryGun : "m4a1";
+      p.secondaryGun = SIDEARM_WEAPONS.includes(lo.secondaryGun) ? lo.secondaryGun : "pistol";
+      p.grenades = lo.grenadeCount ?? 2;
+    } else {
+      p.secondaryGun = "pistol";
+      p.grenades = 2;
+    }
+    p.ammoInMag = (WEAPONS[p.weaponId] || WEAPONS.m4a1).magSize;
+    p.reloadingUntil = 0;
     p.kills = 0;
     p.deaths = 0;
     p.headshots = 0;
@@ -4574,6 +4620,36 @@ function processShot(room, shooter, origin, directions, _weaponId, roundId, matc
         victimHits.set(bestTarget.id, { damage: dmg, headshot: bestHeadshot, hitPoint });
       }
     }
+    if (bestTarget && !bestTarget.isBot) {
+    }
+    if (!bestTarget) {
+      let bestAnimal = null;
+      let bestAnimalDist = maxDist;
+      for (const animal of room.animals) {
+        const r = animal.type === "chicken" ? 0.35 : 0.55;
+        const h = animal.type === "chicken" ? 0.72 : 1.05;
+        const t = rayIntersectAABB(
+          safeOrigin,
+          dir,
+          animal.x - r,
+          animal.y,
+          animal.z - r,
+          animal.x + r,
+          animal.y + h,
+          animal.z + r
+        );
+        if (t !== null && t < bestAnimalDist) {
+          bestAnimalDist = t;
+          bestAnimal = animal;
+        }
+      }
+      if (bestAnimal) {
+        bestAnimal.hp -= weapon.damage;
+        if (bestAnimal.hp <= 0) {
+          killAnimal(room, bestAnimal);
+        }
+      }
+    }
     broadcastRoom(room, {
       type: "combat:shot",
       shot: {
@@ -4646,6 +4722,7 @@ function processShot(room, shooter, origin, directions, _weaponId, roundId, matc
       if (room.settings.mode !== "lms") {
         target.respawnTimer = 3;
       }
+      spawnDeathChickenBurst(room, target.x, target.y, target.z);
       const entry = {
         id: makeId("kill_"),
         killerId: shooter.id,
@@ -4698,6 +4775,9 @@ function stepSupplies(room, dt) {
     } else if (drop.type === "weapon" && drop.weaponId) {
       claimedBy.weaponId = drop.weaponId;
       label = WEAPONS[drop.weaponId].name.toUpperCase();
+    } else if (drop.type === "grenade") {
+      claimedBy.grenades = Math.min(4, (claimedBy.grenades ?? 2) + 1);
+      label = "+1 FRAG GRENADE";
     }
     broadcastRoom(room, {
       type: "supply:claimed",
@@ -4710,6 +4790,257 @@ function stepSupplies(room, dt) {
         label
       }
     });
+  }
+}
+var MAX_ANIMALS = 12;
+var ANIMAL_TYPES = ["pig", "cow", "sheep", "chicken"];
+function getAnimalCap(room) {
+  if (room.safeZone) {
+    const mapData = generateVoxelMap(room.settings.mapId);
+    const initialR = mapData.isLarge ? 42 : 26;
+    const ratio = Math.max(0.3, Math.min(1, room.safeZone.radius / initialR));
+    return Math.max(4, Math.round(MAX_ANIMALS * ratio));
+  }
+  return MAX_ANIMALS;
+}
+function spawnRandomAnimal(room, typeOverride, near) {
+  const cap = getAnimalCap(room);
+  if (room.animals.length >= cap) return;
+  const mapData = generateVoxelMap(room.settings.mapId);
+  let pos;
+  if (near) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 1.4 + Math.random() * 1.1;
+    pos = findSafeSpawnPoint(mapData.grid, {
+      x: near.x + Math.cos(angle) * dist,
+      y: near.y + 0.2,
+      z: near.z + Math.sin(angle) * dist
+    }, 3);
+  } else {
+    pos = findRandomOpenDropPoint(mapData.grid, 3, mapData.isLarge ? 35 : 19);
+    for (const p of room.players.values()) {
+      if (p.alive && Math.hypot(p.x - pos.x, p.z - pos.z) < 6) {
+        return;
+      }
+    }
+  }
+  const type = typeOverride ?? ANIMAL_TYPES[Math.floor(Math.random() * ANIMAL_TYPES.length)];
+  const maxHp = type === "chicken" ? 35 : type === "sheep" ? 60 : 80;
+  room.animals.push({
+    id: makeId("ani_"),
+    type,
+    x: pos.x,
+    y: pos.y,
+    z: pos.z,
+    yaw: Math.random() * Math.PI * 2,
+    hp: maxHp,
+    maxHp,
+    targetYaw: Math.random() * Math.PI * 2,
+    nextDecisionAt: Date.now() + 1500
+  });
+}
+function killAnimal(room, animal) {
+  const idx2 = room.animals.findIndex((a) => a.id === animal.id);
+  if (idx2 === -1) return;
+  room.animals.splice(idx2, 1);
+  const roll = Math.random();
+  let dropType = "health";
+  let weaponId;
+  if (roll < 0.35) dropType = "health";
+  else if (roll < 0.6) dropType = "shield";
+  else if (roll < 0.8) dropType = "ammo";
+  else if (roll < 0.9) dropType = "grenade";
+  else {
+    dropType = "weapon";
+    weaponId = SUPPLY_WEAPONS[Math.floor(Math.random() * SUPPLY_WEAPONS.length)];
+  }
+  room.supplies.push({
+    id: makeId("sup_"),
+    type: dropType,
+    weaponId,
+    x: animal.x,
+    y: animal.y,
+    z: animal.z,
+    spawnedAt: Date.now(),
+    expiresAt: Date.now() + 35e3
+  });
+}
+function spawnDeathChickenBurst(room, x, y, z) {
+  const now = Date.now();
+  if (now - room.chickenBurstAt < 3e3) return;
+  room.chickenBurstAt = now;
+  const cap = getAnimalCap(room);
+  const count = Math.min(3, Math.max(0, cap - room.animals.length));
+  for (let i = 0; i < count; i++) {
+    spawnRandomAnimal(room, "chicken", { x, y, z });
+  }
+}
+function stepAnimals(room, dt) {
+  const now = Date.now();
+  room.animalSpawnCooldown -= dt;
+  if (room.animalSpawnCooldown <= 0) {
+    room.animalSpawnCooldown = 7;
+    spawnRandomAnimal(room);
+  }
+  const mapData = generateVoxelMap(room.settings.mapId);
+  for (const a of room.animals) {
+    if (now > a.nextDecisionAt) {
+      a.nextDecisionAt = now + 1500 + Math.random() * 2e3;
+      a.targetYaw = a.yaw + (Math.random() - 0.5) * 2.2;
+    }
+    let diff = a.targetYaw - a.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    a.yaw += diff * Math.min(1, dt * 4);
+    const speed = a.type === "chicken" ? 2.4 : 1.7;
+    const nx = a.x - Math.sin(a.yaw) * speed * dt;
+    const nz = a.z - Math.cos(a.yaw) * speed * dt;
+    const r = a.type === "chicken" ? 0.25 : 0.4;
+    if (!collidesWithMap(mapData.grid, nx, a.y, nz, r, 0.8)) {
+      a.x = nx;
+      a.z = nz;
+    } else {
+      a.targetYaw += Math.PI * 0.75;
+    }
+    if (a.y > 0.02 && !collidesWithMap(mapData.grid, a.x, a.y - 0.12, a.z, r, 0.8)) {
+      a.y = Math.max(0.02, a.y - 9.8 * dt);
+    }
+  }
+}
+function stepGrenades(room, dt) {
+  if (room.grenades.length === 0) return;
+  const now = Date.now();
+  const mapData = generateVoxelMap(room.settings.mapId);
+  const gravity = room.settings.lowGravity ? 9 : 18;
+  for (let i = room.grenades.length - 1; i >= 0; i--) {
+    const g = room.grenades[i];
+    g.vy -= gravity * dt;
+    const nx = g.x + g.vx * dt;
+    const ny = g.y + g.vy * dt;
+    const nz = g.z + g.vz * dt;
+    if (!collidesWithMap(mapData.grid, nx, g.y, g.z, 0.16, 0.2)) {
+      g.x = nx;
+    } else {
+      g.vx *= -0.35;
+    }
+    if (!collidesWithMap(mapData.grid, g.x, g.y, nz, 0.16, 0.2)) {
+      g.z = nz;
+    } else {
+      g.vz *= -0.35;
+    }
+    if (ny > 0.12 && !collidesWithMap(mapData.grid, g.x, ny, g.z, 0.16, 0.2)) {
+      g.y = ny;
+    } else {
+      if (g.vy < 0) {
+        if (!g.landed) {
+          g.landed = true;
+          g.landedAt = now;
+        }
+        if (Math.abs(g.vy) > 1.8) {
+          g.vy = -g.vy * 0.32;
+        } else {
+          g.vy = 0;
+        }
+        g.vx *= 0.72;
+        g.vz *= 0.72;
+      } else {
+        g.vy = 0;
+      }
+      if (g.y < 0.12) g.y = 0.12;
+    }
+    if (g.landed && now - g.landedAt >= 2e3) {
+      room.grenades.splice(i, 1);
+      const radius = 6.5;
+      broadcastRoom(room, {
+        type: "grenade:explode",
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        z: g.z,
+        radius,
+        ownerId: g.ownerId
+      });
+      const owner = room.players.get(g.ownerId);
+      for (const target of room.players.values()) {
+        if (!target.alive) continue;
+        if (target.spawnProtectedUntil && target.spawnProtectedUntil > now) continue;
+        if (target.id !== g.ownerId && isTeamMode(room.settings.mode) && target.team === g.ownerTeam && !room.settings.friendlyFire) {
+          continue;
+        }
+        const dx = target.x - g.x;
+        const dy = target.y + 0.9 - g.y;
+        const dz = target.z - g.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > radius) continue;
+        const dir = { x: dx / (dist || 1), y: dy / (dist || 1), z: dz / (dist || 1) };
+        const wall = raycastVoxelMap(mapData.grid, { x: g.x, y: g.y + 0.2, z: g.z }, dir, dist);
+        if (wall && wall.distance < dist - 0.35) continue;
+        let dmg = Math.round(125 * (1 - dist / radius));
+        if (target.id === g.ownerId) dmg = Math.round(dmg * 0.65);
+        if (dmg <= 0) continue;
+        if (target.shield > 0) {
+          const absorb = Math.min(target.shield, dmg);
+          target.shield -= absorb;
+          dmg -= absorb;
+        }
+        target.hp = Math.max(0, target.hp - dmg);
+        if (owner && target.id !== owner.id) owner.damageDealt += dmg;
+        if (!target.isBot) {
+          const tc = clients.get(target.id);
+          if (tc) {
+            sendTo(tc.ws, {
+              type: "combat:damaged",
+              eventId: makeId("dmg_"),
+              attackerId: g.ownerId,
+              attackerX: g.x,
+              attackerZ: g.z,
+              damage: dmg,
+              remainingHp: target.hp,
+              headshot: false,
+              roundId: room.roundNumber,
+              matchId: room.matchId
+            });
+          }
+        }
+        if (target.hp <= 0) {
+          target.alive = false;
+          target.deaths += 1;
+          if (owner && target.id !== owner.id) {
+            owner.kills += 1;
+            if (room.settings.mode === "tdm") {
+              if (owner.team === "alpha") room.alphaScore += 1;
+              else if (owner.team === "bravo") room.bravoScore += 1;
+            }
+          }
+          if (room.settings.mode !== "lms") {
+            target.respawnTimer = 3;
+          }
+          spawnDeathChickenBurst(room, target.x, target.y, target.z);
+          broadcastRoom(room, {
+            type: "combat:kill",
+            entry: {
+              id: makeId("kill_"),
+              killerId: g.ownerId,
+              killerName: owner?.name ?? "Grenade",
+              killerTeam: g.ownerTeam,
+              victimId: target.id,
+              victimName: target.name,
+              victimTeam: target.team,
+              weaponId: "m4a1",
+              headshot: false,
+              timestamp: now
+            }
+          });
+        }
+      }
+      for (let ai = room.animals.length - 1; ai >= 0; ai--) {
+        const ani = room.animals[ai];
+        if (Math.hypot(ani.x - g.x, ani.z - g.z) <= radius) {
+          killAnimal(room, ani);
+        }
+      }
+      checkWinCondition(room);
+    }
   }
 }
 function stepHardpoint(room, dt) {
@@ -5019,6 +5350,8 @@ var simInterval = setInterval(() => {
             spawnMultiplayerSupplyDrop(room, "weapon");
           }
           stepSupplies(room, dt);
+          stepAnimals(room, dt);
+          stepGrenades(room, dt);
           stepHardpoint(room, dt);
           stepSafeZone(room, dt);
           stepRespawns(room, dt);
@@ -5434,8 +5767,23 @@ async function bootstrap() {
             overdriveTriggered: false,
             voteCandidates: pickVoteCandidates(initialMap),
             mapVotes: /* @__PURE__ */ new Map([[clientId, initialMap]]),
+            loadouts: /* @__PURE__ */ new Map([
+              [
+                clientId,
+                {
+                  primaryGun: safeWeapon,
+                  secondaryGun: "pistol",
+                  grenadeCount: 2,
+                  ready: false
+                }
+              ]
+            ]),
             supplies: [],
             supplyCooldown: 8,
+            animals: [],
+            animalSpawnCooldown: 4,
+            chickenBurstAt: 0,
+            grenades: [],
             hardpointIndex: 0,
             hardpointTick: 0,
             safeZoneDamageTick: 0,
@@ -5494,6 +5842,12 @@ async function bootstrap() {
           );
           player2.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
           room2.players.set(clientId, player2);
+          room2.loadouts.set(clientId, {
+            primaryGun: safeWeapon,
+            secondaryGun: "pistol",
+            grenadeCount: 2,
+            ready: false
+          });
           if ((isTeamMode(room2.settings.mode) || room2.settings.mode === "coop") && room2.status === "lobby") {
             autoBalanceTeams(room2);
           }
@@ -5567,8 +5921,40 @@ async function bootstrap() {
           if (room.status === "lobby" && isSelectableWeapon(msg.weaponId)) {
             player.weaponId = msg.weaponId;
             player.ammoInMag = WEAPONS[msg.weaponId].magSize;
+            const cur = room.loadouts.get(clientId) ?? {
+              primaryGun: msg.weaponId,
+              secondaryGun: "pistol",
+              grenadeCount: 2,
+              ready: false
+            };
+            cur.primaryGun = msg.weaponId;
+            room.loadouts.set(clientId, cur);
             broadcastRoom(room, { type: "room:state", room: serializeRoom(room) });
           }
+          return;
+        }
+        if (msg.type === "room:set_loadout") {
+          if (room.status !== "lobby") return;
+          const cur = room.loadouts.get(clientId) ?? {
+            primaryGun: player.weaponId,
+            secondaryGun: player.secondaryGun ?? "pistol",
+            grenadeCount: 2,
+            ready: false
+          };
+          if (msg.primaryGun && isSelectableWeapon(msg.primaryGun) && !SIDEARM_WEAPONS.includes(msg.primaryGun)) {
+            cur.primaryGun = msg.primaryGun;
+            player.weaponId = msg.primaryGun;
+            player.ammoInMag = WEAPONS[msg.primaryGun].magSize;
+          }
+          if (msg.secondaryGun && SIDEARM_WEAPONS.includes(msg.secondaryGun)) {
+            cur.secondaryGun = msg.secondaryGun;
+            player.secondaryGun = msg.secondaryGun;
+          }
+          if (typeof msg.ready === "boolean") {
+            cur.ready = msg.ready;
+          }
+          room.loadouts.set(clientId, cur);
+          broadcastRoom(room, { type: "room:state", room: serializeRoom(room) });
           return;
         }
         if (msg.type === "room:set_profile") {
@@ -5659,6 +6045,41 @@ async function bootstrap() {
         if (msg.type === "player:shoot") {
           if (!checkRate("shoot", 25, 1e3)) return;
           processShot(room, player, msg.origin, msg.directions, player.weaponId, msg.roundId, msg.matchId);
+          return;
+        }
+        if (msg.type === "player:throw_grenade") {
+          if (!checkRate("grenade", 4, 2e3)) return;
+          if (room.status !== "playing" || !player.alive || player.downed) return;
+          if (typeof msg.matchId === "string" && msg.matchId !== room.matchId) return;
+          if (typeof msg.roundId === "number" && msg.roundId !== room.roundNumber) return;
+          const now = Date.now();
+          if (player.lastGrenadeAt && now - player.lastGrenadeAt < 800) return;
+          if ((player.grenades ?? 0) <= 0) return;
+          if (!msg.origin || !msg.velocity) return;
+          if (!Number.isFinite(msg.velocity.x) || !Number.isFinite(msg.velocity.y) || !Number.isFinite(msg.velocity.z)) {
+            return;
+          }
+          player.lastGrenadeAt = now;
+          player.grenades = Math.max(0, (player.grenades ?? 1) - 1);
+          const eyeH = player.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+          const speed = Math.hypot(msg.velocity.x, msg.velocity.y, msg.velocity.z) || 1;
+          const maxSpd = 22;
+          const scale = speed > maxSpd ? maxSpd / speed : 1;
+          room.grenades.push({
+            id: makeId("grd_"),
+            ownerId: player.id,
+            ownerTeam: player.team,
+            x: player.x,
+            y: player.y + eyeH - 0.1,
+            z: player.z,
+            vx: msg.velocity.x * scale,
+            vy: msg.velocity.y * scale,
+            vz: msg.velocity.z * scale,
+            landed: false,
+            landedAt: 0,
+            fuseRemainingMs: 2e3
+          });
+          broadcastRoom(room, { type: "room:state", room: serializeRoom(room) });
           return;
         }
         if (msg.type === "chat:send") {

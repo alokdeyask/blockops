@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BossWeaponId, TeamId, WeaponId } from '../shared/types';
+import { AnimalType, BossWeaponId, TeamId, WeaponId } from '../shared/types';
 
 export interface VoxelCharacterRig {
   root: THREE.Group;
@@ -238,34 +238,58 @@ export function createVoxelCharacter(
   );
   const defaultFaceTex = getPixelFaceTexture(pal.skin, visorColor, isBoss);
   const faceMat = regMat(new THREE.MeshStandardMaterial({ map: defaultFaceTex, roughness: 0.78 }));
+  const avatarDecalMat = regMat(
+    new THREE.MeshBasicMaterial({
+      map: defaultFaceTex,
+      transparent: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const avatarDecalMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.34), avatarDecalMat);
+  avatarDecalMesh.position.set(0, 0.19, -0.223);
+  avatarDecalMesh.rotation.y = Math.PI;
+  avatarDecalMesh.visible = false;
 
   let currentAvatarUrl: string | undefined;
   const setAvatarFace = (avatarUrl?: string) => {
     if (isBoss) return;
     if (avatarUrl === currentAvatarUrl) return;
     currentAvatarUrl = avatarUrl;
-    if (!avatarUrl || !avatarUrl.startsWith('data:image/')) {
+    if (!avatarUrl || (!avatarUrl.startsWith('data:image/') && !avatarUrl.startsWith('http'))) {
+      avatarDecalMesh.visible = false;
       faceMat.map = defaultFaceTex;
       faceMat.needsUpdate = true;
       return;
     }
     const cached = avatarTextureCache.get(avatarUrl);
     if (cached) {
-      faceMat.map = cached;
-      faceMat.needsUpdate = true;
+      avatarDecalMat.map = cached;
+      avatarDecalMat.needsUpdate = true;
+      avatarDecalMesh.visible = true;
       return;
     }
     const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onerror = () => {
+      avatarDecalMesh.visible = false;
+      faceMat.map = defaultFaceTex;
+      faceMat.needsUpdate = true;
+    };
     img.onload = () => {
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = false;
       tex.magFilter = THREE.LinearFilter;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.flipY = true;
       tex.needsUpdate = true;
       avatarTextureCache.set(avatarUrl, tex);
       if (currentAvatarUrl === avatarUrl) {
-        faceMat.map = tex;
-        faceMat.needsUpdate = true;
+        avatarDecalMat.map = tex;
+        avatarDecalMat.needsUpdate = true;
+        avatarDecalMesh.visible = true;
       }
     };
     img.src = avatarUrl;
@@ -358,8 +382,9 @@ export function createVoxelCharacter(
   ]);
   headMesh.position.y = 0.22;
   const helmetCap = new THREE.Mesh(SHARED_CHAR_GEOS.helmet, helmetMat);
-  helmetCap.position.y = 0.41;
-  headGroup.add(headMesh, helmetCap);
+  helmetCap.position.y = 0.43;
+  helmetCap.scale.y = 0.75;
+  headGroup.add(headMesh, avatarDecalMesh, helmetCap);
   bodyGroup.add(headGroup);
 
   // Arms
@@ -518,6 +543,7 @@ export function createVoxelCharacter(
     setAvatarFace,
     dispose: () => {
       mats.forEach((m) => m.dispose());
+      avatarDecalMesh.geometry.dispose();
       tagTex.dispose();
       spriteMat.dispose();
       weaponGroup.traverse((c) => {
@@ -526,6 +552,127 @@ export function createVoxelCharacter(
           ((c as THREE.Mesh).material as THREE.Material).dispose();
         }
       });
+    },
+  };
+}
+
+export interface VoxelAnimalRig {
+  root: THREE.Group;
+  update: (dt: number, speed: number, hitFlash: boolean) => void;
+  dispose: () => void;
+}
+
+export function createVoxelAnimal(type: AnimalType): VoxelAnimalRig {
+  const root = new THREE.Group();
+  const mats: THREE.MeshStandardMaterial[] = [];
+  const geos: THREE.BufferGeometry[] = [];
+  const regMat = (color: string, roughness = 0.85) => {
+    const m = new THREE.MeshStandardMaterial({ color, roughness });
+    mats.push(m);
+    return m;
+  };
+  const regGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
+
+  const legs: THREE.Mesh[] = [];
+  const eyeMat = regMat('#0f172a', 0.4);
+
+  if (type === 'chicken') {
+    const whiteMat = regMat('#f8fafc');
+    const beakMat = regMat('#f59e0b');
+    const combMat = regMat('#ef4444');
+    const legMat = regMat('#eab308');
+
+    const body = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.34, 0.3, 0.42)), whiteMat);
+    body.position.set(0, 0.34, 0);
+    const head = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.24, 0.24, 0.24)), whiteMat);
+    head.position.set(0, 0.56, -0.2);
+    const beak = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.12, 0.07, 0.14)), beakMat);
+    beak.position.set(0, 0.54, -0.35);
+    const wattle = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.08, 0.09, 0.08)), combMat);
+    wattle.position.set(0, 0.46, -0.32);
+    const eyeL = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.04, 0.05, 0.03)), eyeMat);
+    eyeL.position.set(-0.07, 0.6, -0.315);
+    const eyeR = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.04, 0.05, 0.03)), eyeMat);
+    eyeR.position.set(0.07, 0.6, -0.315);
+
+    const legGeo = regGeo(new THREE.BoxGeometry(0.06, 0.2, 0.06));
+    const l1 = new THREE.Mesh(legGeo, legMat);
+    l1.position.set(-0.09, 0.1, 0);
+    const l2 = new THREE.Mesh(legGeo, legMat);
+    l2.position.set(0.09, 0.1, 0);
+    legs.push(l1, l2);
+    root.add(body, head, beak, wattle, eyeL, eyeR, l1, l2);
+  } else {
+    const bodyColor = type === 'pig' ? '#f9a8d4' : type === 'cow' ? '#57534e' : '#e2e8f0';
+    const headColor = type === 'pig' ? '#f472b6' : type === 'cow' ? '#44403c' : '#cbd5e1';
+    const bodyMat = regMat(bodyColor);
+    const headMat = regMat(headColor);
+
+    const body = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.56, 0.46, 0.84)), bodyMat);
+    body.position.set(0, 0.52, 0);
+    const head = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.42, 0.4, 0.4)), headMat);
+    head.position.set(0, 0.68, -0.52);
+
+    if (type === 'pig') {
+      const snout = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.22, 0.14, 0.08)), regMat('#fb7185'));
+      snout.position.set(0, 0.62, -0.74);
+      root.add(snout);
+    } else if (type === 'cow') {
+      const spot = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.58, 0.24, 0.34)), regMat('#f8fafc'));
+      spot.position.set(0, 0.56, 0.05);
+      const hornL = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.07, 0.14, 0.07)), regMat('#d6d3d1'));
+      hornL.position.set(-0.22, 0.9, -0.48);
+      const hornR = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.07, 0.14, 0.07)), regMat('#d6d3d1'));
+      hornR.position.set(0.22, 0.9, -0.48);
+      root.add(spot, hornL, hornR);
+    } else {
+      const wool = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.64, 0.52, 0.88)), regMat('#f8fafc'));
+      wool.position.set(0, 0.54, 0);
+      root.add(wool);
+    }
+
+    const eyeL = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.06, 0.06, 0.03)), eyeMat);
+    eyeL.position.set(-0.11, 0.73, -0.72);
+    const eyeR = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.06, 0.06, 0.03)), eyeMat);
+    eyeR.position.set(0.11, 0.73, -0.72);
+
+    const legGeo = regGeo(new THREE.BoxGeometry(0.16, 0.3, 0.16));
+    const offsets: [number, number][] = [
+      [-0.17, -0.26],
+      [0.17, -0.26],
+      [-0.17, 0.26],
+      [0.17, 0.26],
+    ];
+    for (const [lx, lz] of offsets) {
+      const l = new THREE.Mesh(legGeo, headMat);
+      l.position.set(lx, 0.15, lz);
+      legs.push(l);
+      root.add(l);
+    }
+    root.add(body, head, eyeL, eyeR);
+  }
+
+  let phase = Math.random() * Math.PI * 2;
+  return {
+    root,
+    update: (dt: number, speed: number, hitFlash: boolean) => {
+      if (speed > 0.1) {
+        phase += dt * 8;
+        legs.forEach((l, i) => {
+          l.rotation.x = Math.sin(phase + (i % 2 === 0 ? 0 : Math.PI)) * 0.45;
+        });
+      }
+      for (const m of mats) {
+        m.emissive.setHex(hitFlash ? 0xef4444 : 0x000000);
+        m.emissiveIntensity = hitFlash ? 0.65 : 0;
+      }
+    },
+    dispose: () => {
+      mats.forEach((m) => m.dispose());
+      geos.forEach((g) => g.dispose());
     },
   };
 }
