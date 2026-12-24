@@ -21,6 +21,7 @@ import {
   RoomFormat,
   RoomSettings,
   RoomState,
+  SIDEARM_WEAPONS,
   TeamId,
   WEAPONS,
   WeaponId,
@@ -44,6 +45,8 @@ interface RoomLobbyProps {
   onStart: () => void;
   onSetTeam: (team: TeamId) => void;
   onSetWeapon: (weaponId: WeaponId) => void;
+  selectedSidearm: WeaponId;
+  onSetSidearm: (weaponId: WeaponId) => void;
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
   onVoteMap: (mapId: MapId) => void;
   onRerollVotes: () => void;
@@ -59,6 +62,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   onStart,
   onSetTeam,
   onSetWeapon,
+  selectedSidearm,
+  onSetSidearm,
   onUpdateSettings,
   onVoteMap,
   onRerollVotes,
@@ -527,6 +532,36 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Sidearm selector in room */}
+              <div className="mt-3 border-t border-white/10 pt-2.5">
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Sidearm (Key 2)
+                </p>
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                  {SIDEARM_WEAPONS.map((sId) => {
+                    const spec = WEAPONS[sId];
+                    const active = selectedSidearm === sId;
+                    return (
+                      <button
+                        key={sId}
+                        type="button"
+                        onClick={() => onSetSidearm(sId)}
+                        className={`flex flex-col items-start rounded-lg border px-2 py-1 text-left transition-colors ${
+                          active
+                            ? 'border-cyan-400 bg-cyan-500/18 text-white'
+                            : 'border-white/10 bg-[#090d16] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="truncate text-[10px] font-bold">{spec.shortName}</span>
+                        <span className="font-mono-num text-[9px] text-cyan-300">
+                          {spec.damage * spec.pellets} DMG
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </section>
 

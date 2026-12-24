@@ -106,7 +106,15 @@ const ipConnections = new Map<string, number>();
 const RECONNECT_GRACE_MS = 20_000;
 const MAX_ROOMS = 100;
 const MAX_WS_PER_IP = 12;
-const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
+const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
+
+function sanitizeAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 8192) return undefined;
+  if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return undefined;
+  return trimmed;
+}
 
 function isSelectableWeapon(w: unknown): w is WeaponId {
   return (
@@ -225,6 +233,7 @@ function serializeRoom(room: ServerRoom): RoomState {
       damageDealt: p.damageDealt,
       captures: p.captures,
       skinVariant: p.skinVariant,
+      avatarUrl: p.avatarUrl,
       respawnIn: p.respawnTimer && p.respawnTimer > 0 ? Math.ceil(p.respawnTimer) : 0,
       connected: p.isBot ? true : p.connected !== false,
       spawnProtected: Boolean(p.spawnProtectedUntil && p.spawnProtectedUntil > Date.now()),
@@ -1897,6 +1906,7 @@ async function bootstrap() {
             safeSkin,
             true
           );
+          player.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
 
           room.players.set(clientId, player);
           syncBotsInRoom(room);
@@ -1938,6 +1948,7 @@ async function bootstrap() {
             safeSkin,
             !isInProgress
           );
+          player.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
 
           room.players.set(clientId, player);
           if ((isTeamMode(room.settings.mode) || room.settings.mode === 'coop') && room.status === 'lobby') {
@@ -2024,10 +2035,24 @@ async function bootstrap() {
         }
 
         if (msg.type === 'room:set_weapon') {
-          if (isSelectableWeapon(msg.weaponId)) {
+          if (room.status === 'lobby' && isSelectableWeapon(msg.weaponId)) {
             player.weaponId = msg.weaponId;
+            player.ammoInMag = WEAPONS[msg.weaponId].magSize;
             broadcastRoom(room, { type: 'room:state', room: serializeRoom(room) });
           }
+          return;
+        }
+
+        if (msg.type === 'room:set_profile') {
+          if (typeof msg.playerName === 'string') {
+            player.name = sanitizeText(msg.playerName, 18, player.name);
+          }
+          if (msg.avatarUrl === null) {
+            player.avatarUrl = undefined;
+          } else if (typeof msg.avatarUrl === 'string') {
+            player.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
+          }
+          broadcastRoom(room, { type: 'room:state', room: serializeRoom(room) });
           return;
         }
 
@@ -2165,37 +2190,47 @@ async function bootstrap() {
       ? __dirname
       : path.resolve(__dirname, '..');
     const distDir = path.resolve(projectRoot, 'dist');
-    app.use(
-      express.static(distDir, {
-        index: false,
-        etag: true,
-        lastModified: true,
-        setHeaders: (res, filePath) => {
-          const normalized = filePath.replace(/\\/g, '/');
-          const base = path.basename(normalized);
-          if (
-            base === 'index.html' ||
-            base === 'sw.js' ||
-            base === 'registerSW.js' ||
-            base === 'manifest.webmanifest' ||
-            /^workbox-.*\.js$/.test(base)
-          ) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (normalized.includes('/assets/')) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else {
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-          }
-        },
-      })
-    );
-    app.get('/api/*', (_req, res) => {
-      res.status(404).json({ ok: false, error: 'API endpoint not found' });
-    });
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const hasDist = fs.existsSync(path.join(distDir, 'index.html'));
+    if (hasDist) {
+      app.use(
+        express.static(distDir, {
+          index: false,
+          etag: true,
+          lastModified: true,
+          setHeaders: (res, filePath) => {
+            const normalized = filePath.replace(/\\/g, '/');
+            const base = path.basename(normalized);
+            if (
+              base === 'index.html' ||
+              base === 'sw.js' ||
+              base === 'registerSW.js' ||
+              base === 'manifest.webmanifest' ||
+              /^workbox-.*\.js$/.test(base)
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (normalized.includes('/assets/')) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else {
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+            }
+          },
+        })
+      );
+      app.get('/api/*', (_req, res) => {
+        res.status(404).json({ ok: false, error: 'API endpoint not found' });
+      });
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    } else {
+      app.get('/api/*', (_req, res) => {
+        res.status(404).json({ ok: false, error: 'API endpoint not found' });
+      });
+      app.get('/', (_req, res) => {
+        res.json({ ok: true, rooms: rooms.size, mode: 'blockops-host' });
+      });
+    }
   }
 
   server.listen(PORT, '0.0.0.0', () => {

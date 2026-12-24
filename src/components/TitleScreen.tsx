@@ -18,6 +18,7 @@ import {
   Smartphone,
   Monitor,
   Trophy,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -49,6 +50,8 @@ interface TitleScreenProps {
   connected: boolean;
   playerName: string;
   setPlayerName: (name: string) => void;
+  avatarUrl?: string | null;
+  onOpenProfile?: () => void;
   authEmail?: string;
   onLogout?: () => void;
   selectedWeapon: WeaponId;
@@ -91,6 +94,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   connected,
   playerName,
   setPlayerName,
+  avatarUrl,
+  onOpenProfile,
   authEmail,
   onLogout,
   selectedWeapon,
@@ -256,6 +261,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-[#111827]/90 px-2.5 text-xs font-semibold text-white transition-colors hover:border-amber-400/60"
+              title="Edit Soldier Profile & In-Game Face Avatar"
+            >
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt="Avatar"
+                  className="h-6 w-6 rounded-md border border-amber-400/50 object-cover"
+                />
+              ) : (
+                <User className="h-4 w-4 text-amber-400" />
+              )}
+              <span className="hidden max-w-[90px] truncate sm:inline">{playerName}</span>
+            </button>
+          )}
+
           {/* Player Level / XP Progress */}
           <div className="hidden h-10 items-center gap-2 rounded-lg border border-amber-400/30 bg-[#111827]/90 px-3 sm:flex">
             <span className="font-mono-num text-xs font-bold text-amber-400">

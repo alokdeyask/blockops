@@ -3363,7 +3363,8 @@ export class VoxelFpsEngine {
           p.team,
           p.skinVariant,
           p.weaponId,
-          this.isSoftwareGl
+          this.isSoftwareGl,
+          { avatarUrl: p.avatarUrl }
         );
         rig.root.position.set(p.x, p.y, p.z);
         this.scene.add(rig.root);
@@ -3399,6 +3400,7 @@ export class VoxelFpsEngine {
       actor.downed = Boolean(p.downed);
       actor.rig.root.visible = this.inMatch && (p.alive || Boolean(p.downed));
       actor.rig.setWeaponVisual(p.weaponId);
+      actor.rig.setAvatarFace(p.avatarUrl);
 
       const isTeammate =
         (room.settings.mode === 'tdm' && me && p.team === me.team) ||

@@ -3897,7 +3897,14 @@ var ipConnections = /* @__PURE__ */ new Map();
 var RECONNECT_GRACE_MS = 2e4;
 var MAX_ROOMS = 100;
 var MAX_WS_PER_IP = 12;
-var MAX_WS_PAYLOAD_BYTES = 16 * 1024;
+var MAX_WS_PAYLOAD_BYTES = 32 * 1024;
+function sanitizeAvatarUrl(raw) {
+  if (typeof raw !== "string") return void 0;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 8192) return void 0;
+  if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return void 0;
+  return trimmed;
+}
 function isSelectableWeapon(w) {
   return typeof w === "string" && Object.prototype.hasOwnProperty.call(WEAPONS, w) && !SUPPLY_WEAPONS.includes(w);
 }
@@ -3999,6 +4006,7 @@ function serializeRoom(room) {
       damageDealt: p.damageDealt,
       captures: p.captures,
       skinVariant: p.skinVariant,
+      avatarUrl: p.avatarUrl,
       respawnIn: p.respawnTimer && p.respawnTimer > 0 ? Math.ceil(p.respawnTimer) : 0,
       connected: p.isBot ? true : p.connected !== false,
       spawnProtected: Boolean(p.spawnProtectedUntil && p.spawnProtectedUntil > Date.now())
@@ -5447,6 +5455,7 @@ async function bootstrap() {
             safeSkin,
             true
           );
+          player2.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
           room2.players.set(clientId, player2);
           syncBotsInRoom(room2);
           rooms.set(code, room2);
@@ -5483,6 +5492,7 @@ async function bootstrap() {
             safeSkin,
             !isInProgress
           );
+          player2.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
           room2.players.set(clientId, player2);
           if ((isTeamMode(room2.settings.mode) || room2.settings.mode === "coop") && room2.status === "lobby") {
             autoBalanceTeams(room2);
@@ -5554,10 +5564,23 @@ async function bootstrap() {
           return;
         }
         if (msg.type === "room:set_weapon") {
-          if (isSelectableWeapon(msg.weaponId)) {
+          if (room.status === "lobby" && isSelectableWeapon(msg.weaponId)) {
             player.weaponId = msg.weaponId;
+            player.ammoInMag = WEAPONS[msg.weaponId].magSize;
             broadcastRoom(room, { type: "room:state", room: serializeRoom(room) });
           }
+          return;
+        }
+        if (msg.type === "room:set_profile") {
+          if (typeof msg.playerName === "string") {
+            player.name = sanitizeText(msg.playerName, 18, player.name);
+          }
+          if (msg.avatarUrl === null) {
+            player.avatarUrl = void 0;
+          } else if (typeof msg.avatarUrl === "string") {
+            player.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
+          }
+          broadcastRoom(room, { type: "room:state", room: serializeRoom(room) });
           return;
         }
         if (msg.type === "room:start") {
@@ -5680,31 +5703,41 @@ async function bootstrap() {
   } else {
     const projectRoot = fs.existsSync(path.resolve(__dirname, "dist")) ? __dirname : path.resolve(__dirname, "..");
     const distDir = path.resolve(projectRoot, "dist");
-    app.use(
-      express.static(distDir, {
-        index: false,
-        etag: true,
-        lastModified: true,
-        setHeaders: (res, filePath) => {
-          const normalized = filePath.replace(/\\/g, "/");
-          const base = path.basename(normalized);
-          if (base === "index.html" || base === "sw.js" || base === "registerSW.js" || base === "manifest.webmanifest" || /^workbox-.*\.js$/.test(base)) {
-            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-          } else if (normalized.includes("/assets/")) {
-            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          } else {
-            res.setHeader("Cache-Control", "public, max-age=86400");
+    const hasDist = fs.existsSync(path.join(distDir, "index.html"));
+    if (hasDist) {
+      app.use(
+        express.static(distDir, {
+          index: false,
+          etag: true,
+          lastModified: true,
+          setHeaders: (res, filePath) => {
+            const normalized = filePath.replace(/\\/g, "/");
+            const base = path.basename(normalized);
+            if (base === "index.html" || base === "sw.js" || base === "registerSW.js" || base === "manifest.webmanifest" || /^workbox-.*\.js$/.test(base)) {
+              res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+            } else if (normalized.includes("/assets/")) {
+              res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+            } else {
+              res.setHeader("Cache-Control", "public, max-age=86400");
+            }
           }
-        }
-      })
-    );
-    app.get("/api/*", (_req, res) => {
-      res.status(404).json({ ok: false, error: "API endpoint not found" });
-    });
-    app.get("*", (_req, res) => {
-      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      res.sendFile(path.join(distDir, "index.html"));
-    });
+        })
+      );
+      app.get("/api/*", (_req, res) => {
+        res.status(404).json({ ok: false, error: "API endpoint not found" });
+      });
+      app.get("*", (_req, res) => {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        res.sendFile(path.join(distDir, "index.html"));
+      });
+    } else {
+      app.get("/api/*", (_req, res) => {
+        res.status(404).json({ ok: false, error: "API endpoint not found" });
+      });
+      app.get("/", (_req, res) => {
+        res.json({ ok: true, rooms: rooms.size, mode: "blockops-host" });
+      });
+    }
   }
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`BlockOps multiplayer server listening on http://0.0.0.0:${PORT}`);

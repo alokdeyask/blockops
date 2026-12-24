@@ -1286,6 +1286,7 @@ export interface PlayerState {
   damageDealt: number;
   captures: number;
   skinVariant: number;
+  avatarUrl?: string;
   respawnIn?: number;
   connected?: boolean;
   spawnProtected?: boolean;
@@ -1545,6 +1546,7 @@ export type ClientMessage =
       roomName: string;
       weaponId: WeaponId;
       skinVariant: number;
+      avatarUrl?: string;
       sessionToken?: string;
       settings: Partial<RoomSettings>;
     }
@@ -1554,6 +1556,7 @@ export type ClientMessage =
       playerName: string;
       weaponId: WeaponId;
       skinVariant: number;
+      avatarUrl?: string;
       sessionToken?: string;
     }
   | {
@@ -1567,6 +1570,7 @@ export type ClientMessage =
   | { type: 'room:reroll_votes' }
   | { type: 'room:set_team'; team: TeamId }
   | { type: 'room:set_weapon'; weaponId: WeaponId }
+  | { type: 'room:set_profile'; playerName?: string; avatarUrl?: string | null }
   | { type: 'room:start' }
   | { type: 'room:rematch' }
   | {

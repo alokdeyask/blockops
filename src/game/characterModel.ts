@@ -20,6 +20,7 @@ export interface VoxelCharacterRig {
   ) => void;
   updateNametag: (name: string, hp: number, maxHp: number, team: TeamId, showHp: boolean) => void;
   setWeaponVisual: (weaponId: WeaponId) => void;
+  setAvatarFace: (avatarUrl?: string) => void;
   dispose: () => void;
 }
 
@@ -31,6 +32,7 @@ const SKIN_PALETTES = [
 ];
 
 const faceTextureCache = new Map<string, THREE.CanvasTexture>();
+const avatarTextureCache = new Map<string, THREE.Texture>();
 
 const SHARED_CHAR_GEOS = {
   leg: new THREE.BoxGeometry(0.22, 0.56, 0.24),
@@ -194,7 +196,7 @@ export function createVoxelCharacter(
   skinVariant: number,
   weaponId: WeaponId,
   isSoftwareGl: boolean,
-  options?: { isBoss?: boolean; bossWeapon?: BossWeaponId }
+  options?: { isBoss?: boolean; bossWeapon?: BossWeaponId; avatarUrl?: string }
 ): VoxelCharacterRig {
   const isBoss = Boolean(options?.isBoss);
   const bossWeapon = options?.bossWeapon;
@@ -234,8 +236,43 @@ export function createVoxelCharacter(
   const skinMat = regMat(
     new THREE.MeshStandardMaterial({ color: isBoss ? '#27272a' : pal.skin, roughness: 0.85 })
   );
-  const faceTex = getPixelFaceTexture(pal.skin, visorColor, isBoss);
-  const faceMat = regMat(new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.78 }));
+  const defaultFaceTex = getPixelFaceTexture(pal.skin, visorColor, isBoss);
+  const faceMat = regMat(new THREE.MeshStandardMaterial({ map: defaultFaceTex, roughness: 0.78 }));
+
+  let currentAvatarUrl: string | undefined;
+  const setAvatarFace = (avatarUrl?: string) => {
+    if (isBoss) return;
+    if (avatarUrl === currentAvatarUrl) return;
+    currentAvatarUrl = avatarUrl;
+    if (!avatarUrl || !avatarUrl.startsWith('data:image/')) {
+      faceMat.map = defaultFaceTex;
+      faceMat.needsUpdate = true;
+      return;
+    }
+    const cached = avatarTextureCache.get(avatarUrl);
+    if (cached) {
+      faceMat.map = cached;
+      faceMat.needsUpdate = true;
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.needsUpdate = true;
+      avatarTextureCache.set(avatarUrl, tex);
+      if (currentAvatarUrl === avatarUrl) {
+        faceMat.map = tex;
+        faceMat.needsUpdate = true;
+      }
+    };
+    img.src = avatarUrl;
+  };
+  if (options?.avatarUrl) {
+    setAvatarFace(options.avatarUrl);
+  }
   const shirtMat = regMat(new THREE.MeshStandardMaterial({ color: teamAccent, roughness: 0.7 }));
   const vestMat = regMat(
     new THREE.MeshStandardMaterial({
@@ -478,6 +515,7 @@ export function createVoxelCharacter(
     updateAnimation,
     updateNametag,
     setWeaponVisual,
+    setAvatarFace,
     dispose: () => {
       mats.forEach((m) => m.dispose());
       tagTex.dispose();

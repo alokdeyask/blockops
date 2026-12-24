@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { FullscreenGuideModal } from './components/FullscreenGuideModal';
+import { ProfileModal } from './components/ProfileModal';
 import { useAuth } from './contexts/AuthContext';
 import { DamageFlashState, GameHud, HitMarkerState } from './components/GameHud';
 import { HudEditorModal } from './components/HudEditorModal';
@@ -30,6 +31,11 @@ import {
   toggleFullscreen,
 } from './shared/fullscreen';
 import { HudLayout, loadHudLayout, saveHudLayout } from './shared/hudLayout';
+import {
+  PlayerProfile,
+  loadProfile,
+  saveProfile,
+} from './shared/profile';
 import {
   CamoId,
   ProgressionData,
@@ -132,6 +138,8 @@ export default function App() {
       return 'Ghost101';
     }
   });
+  const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
+  const [profileOpen, setProfileOpen] = useState(false);
   const [selectedWeapon, setSelectedWeapon] = useState<WeaponId>('m4a1');
   const [selectedSidearm, setSelectedSidearm] = useState<WeaponId>('pistol');
   const [difficulty, setDifficulty] = useState<SurvivalDifficulty>(() => {
@@ -843,6 +851,7 @@ export default function App() {
       roomName,
       weaponId: selectedWeapon,
       skinVariant: Math.floor(Math.random() * 4),
+      avatarUrl: profile.avatarUrl ?? undefined,
       sessionToken: sessionTokenRef.current,
       settings,
     });
@@ -859,6 +868,7 @@ export default function App() {
       playerName: playerName.trim() || 'Soldier',
       weaponId: selectedWeapon,
       skinVariant: Math.floor(Math.random() * 4),
+      avatarUrl: profile.avatarUrl ?? undefined,
       sessionToken: sessionTokenRef.current,
     });
   };
@@ -902,9 +912,17 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    const authName = (user.displayName || user.email?.split('@')[0] || '').trim().slice(0, 18);
+    const savedProfile = loadProfile();
+    const authName = (
+      savedProfile.callsign !== 'Soldier'
+        ? savedProfile.callsign
+        : user.displayName || user.email?.split('@')[0] || ''
+    )
+      .trim()
+      .slice(0, 18);
     if (authName) {
       setPlayerName(authName);
+      setProfile({ callsign: authName, avatarUrl: savedProfile.avatarUrl });
       try {
         localStorage.setItem('blockops_name', authName);
       } catch {
@@ -1022,6 +1040,8 @@ export default function App() {
           connected={connected}
           playerName={playerName}
           setPlayerName={setPlayerName}
+          avatarUrl={profile.avatarUrl}
+          onOpenProfile={() => setProfileOpen(true)}
           authEmail={user.email ?? undefined}
           onLogout={handleLogout}
           selectedWeapon={selectedWeapon}
@@ -1146,6 +1166,11 @@ export default function App() {
             handleSelectWeapon(weaponId);
             sendMsg({ type: 'room:set_weapon', weaponId });
           }}
+          selectedSidearm={selectedSidearm}
+          onSetSidearm={(s: WeaponId) => {
+            setSelectedSidearm(s);
+            engineRef.current?.setSidearmWeapon(s);
+          }}
           onUpdateSettings={(nextSettings) => sendMsg({ type: 'room:update_settings', settings: nextSettings })}
           onVoteMap={(mapId) => sendMsg({ type: 'room:vote_map', mapId })}
           onRerollVotes={() => sendMsg({ type: 'room:reroll_votes' })}
@@ -1217,6 +1242,31 @@ export default function App() {
           setHudEditorOpen(false);
         }}
         onCancel={() => setHudEditorOpen(false)}
+      />
+
+      <ProfileModal
+        open={profileOpen}
+        profile={profile}
+        authEmail={user.email ?? undefined}
+        progression={progression}
+        onSave={(next) => {
+          setProfile(next);
+          saveProfile(next);
+          setPlayerName(next.callsign);
+          try {
+            localStorage.setItem('blockops_name', next.callsign);
+          } catch {
+            // ignore storage errors
+          }
+          if (room && wsRef.current?.readyState === WebSocket.OPEN) {
+            sendMsg({
+              type: 'room:set_profile',
+              playerName: next.callsign,
+              avatarUrl: next.avatarUrl,
+            });
+          }
+        }}
+        onClose={() => setProfileOpen(false)}
       />
 
       {/* Fullscreen & Add-to-Home-Screen Guide for Phone Browsers */}
