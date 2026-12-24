@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    background-color: #0b0f17;
+    color: #f8fafc;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-display {
+  font-family: "Chakra Petch", sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp pixel-art look for tactical mini-icons */
+.pixelated {
+  image-rendering: pixelated;
+}
+
+/* Call of Duty Mobile-style translucent circular touch button */
+.codm-btn {
+  background: rgba(15, 23, 42, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 70ms ease, background-color 70ms ease, border-color 70ms ease;
+}
+
+.codm-btn:active {
+  transform: scale(0.92);
+  background: rgba(30, 41, 59, 0.58);
+}
+
+/* Mobile landscape & coarse-pointer compact HUD safeguards */
+@media (max-height: 520px), (pointer: coarse) {
+  .hud-minimap-canvas {
+    width: 84px !important;
+    height: 84px !important;
+  }
+  .hud-desktop-only {
+    display: none !important;
+  }
+}

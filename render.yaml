@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: blockops-multiplayer
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build && npm run build:server
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: "https://YOUR_DOMAIN.com,https://www.YOUR_DOMAIN.com"

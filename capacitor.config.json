@@ -1,0 +1,15 @@
+{
+  "appId": "com.blockops.voxelwarfare",
+  "appName": "BlockOps",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0b0f17",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

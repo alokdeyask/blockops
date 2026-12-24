@@ -1,0 +1,8 @@
+{
+  "name": "Remix BlockOps: Voxel Warfare",
+  "description": "Online multiplayer Minecraft-style tactical FPS with custom friend rooms, 200 HP combat, team battles, and last-man-standing matches.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
